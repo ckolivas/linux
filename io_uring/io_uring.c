@@ -2574,7 +2574,7 @@ static __cold void io_ring_ctx_wait_inflight(struct io_ring_ctx *ctx)
 		    io_local_work_pending(ctx)))
 			__set_current_state(TASK_RUNNING);
 		else
-			schedule_timeout(1);
+			schedule_min_hrtimeout();
 
 		/* completions may be queued behind us */
 		if (!io_ring_run_own_completions(tctx)) {
