@@ -1483,7 +1483,7 @@ int mei_me_polling_thread(void *_dev)
 			}
 		}
 
-		schedule_timeout_interruptible(msecs_to_jiffies(polling_timeout));
+		schedule_msec_hrtimeout_interruptible(polling_timeout);
 	}
 
 	return 0;
