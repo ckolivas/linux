@@ -44,6 +44,8 @@ config FSL_HV_MANAGER
 config STEAL_GOVERNOR
 	tristate "Dynamic vCPU management based on steal time"
 	depends on PARAVIRT && SMP
+	# MuQSS does not implement preferred CPUs
+	depends on !SCHED_MUQSS
 	select PREFERRED_CPU
 	default m
 	help

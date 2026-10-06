@@ -304,7 +304,7 @@ static inline u64 account_other_time(u64 max)
 #ifdef CONFIG_64BIT
 static inline u64 read_sum_exec_runtime(struct task_struct *t)
 {
-	return t->se.sum_exec_runtime;
+	return tsk_seruntime(t);
 }
 #else /* !CONFIG_64BIT: */
 static u64 read_sum_exec_runtime(struct task_struct *t)
@@ -314,7 +314,7 @@ static u64 read_sum_exec_runtime(struct task_struct *t)
 	struct rq *rq;
 
 	rq = task_rq_lock(t, &rf);
-	ns = t->se.sum_exec_runtime;
+	ns = tsk_seruntime(t);
 	task_rq_unlock(rq, t, &rf);
 
 	return ns;
@@ -473,7 +473,14 @@ void kcpustat_dyntick_stop(u64 now, u64 tick_start)
 
 	if (!vtime_generic_enabled_this_cpu()) {
 		WARN_ON_ONCE(!kc->idle_dyntick);
-		if (kc->idle_tick_period != tick_start) {
+		/*
+		 * MuQSS accounts time by the nanosecond rather than by whole
+		 * ticks, so the entire dyntick-idle period overlaps what its
+		 * idle task is about to account, see dyntick_idle_overlap().
+		 */
+		if (IS_ENABLED(CONFIG_SCHED_MUQSS))
+			tick_start = kc->idle_dyntick_entry;
+		else if (kc->idle_tick_period != tick_start) {
 			kc->idle_tick_period = tick_start;
 			kc->idle_tick_overlap = 0;
 		}
@@ -719,6 +726,19 @@ void account_process_tick(struct task_struct *p, int user_tick)
 {
 	u64 cputime, steal;
 
+	/*
+	 * MuQSS accounts this tick itself, from sched_tick() ->
+	 * update_cpu_clock_tick(), which update_process_times() calls a few
+	 * lines after calling us. Its accounting is in real nanoseconds rather
+	 * than whole ticks, and it is the same p->utime/p->stime and the same
+	 * kcpustat[] fields we would be adding to here, so running both counts
+	 * every busy tick twice. That is invisible in per-task figures, since
+	 * cputime_adjust() rescales utime/stime to sched_time, but it doubles
+	 * the busy buckets of /proc/stat. Leave it all to MuQSS.
+	 */
+	if (IS_ENABLED(CONFIG_SCHED_MUQSS))
+		return;
+
 	if (vtime_accounting_enabled_this_cpu())
 		return;
 
@@ -842,7 +862,7 @@ out:
 void task_cputime_adjusted(struct task_struct *p, u64 *ut, u64 *st)
 {
 	struct task_cputime cputime = {
-		.sum_exec_runtime = p->se.sum_exec_runtime,
+		.sum_exec_runtime = tsk_seruntime(p),
 	};
 
 	if (task_cputime(p, &cputime.utime, &cputime.stime))
