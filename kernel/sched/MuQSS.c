@@ -7920,14 +7920,38 @@ struct set_affinity_pending {
 	struct migration_arg	arg;
 };
 
-static struct rq *__migrate_task(struct rq *rq, struct rq_flags *rf,
-				 struct task_struct *p, int dest_cpu)
+/*
+ * The CPU chosen for @p can go down between being picked and the stopper
+ * getting to run. Leaving @p where it is would complete the affinity change
+ * with the task outside its own mask, which a later migrate_enable() trips
+ * over, so find another CPU. Only if there is none left in the mask is the
+ * mask itself overridden, in which case unbind_zero() puts back what userspace
+ * asked for once one of its CPUs returns.
+ */
+static int migration_fallback_cpu(struct task_struct *p)
 {
-	/* Affinity changed (again). */
-	if (!is_cpu_allowed(p, dest_cpu))
-		return rq;
+	const struct cpumask *possible_mask = task_cpu_possible_mask(p);
+	const struct cpumask *valid_mask = cpu_active_mask;
+	struct affinity_context ac = { .flags = SCA_USER };
+	bool zerobound = p->zerobound;
+	int cpu;
 
-	return move_queued_task(rq, rf, p, dest_cpu);
+	for_each_cpu_and(cpu, p->cpus_ptr, cpu_online_mask) {
+		if (is_cpu_allowed(p, cpu))
+			return cpu;
+	}
+
+	if (!zerobound && p->user_cpus_ptr) {
+		cpumask_copy(p->user_cpus_ptr, &p->cpus_mask);
+		zerobound = true;
+	}
+	if (!cpumask_intersects(possible_mask, valid_mask))
+		possible_mask = cpu_possible_mask;
+	ac.new_mask = possible_mask;
+	__do_set_cpus_allowed(p, &ac);
+	p->zerobound = zerobound;
+
+	return cpumask_any_and(possible_mask, valid_mask);
 }
 
 static int migration_cpu_stop(void *data)
@@ -7977,15 +8001,19 @@ static int migration_cpu_stop(void *data)
 		}
 
 		/*
-		 * Mainline updates the rq clock before __migrate_task() here.
+		 * Mainline updates the rq clock before moving the task here.
 		 * MuQSS has no need to: dequeue_task() and enqueue_task() each
 		 * call update_clocks() on the runqueue they touch, so niffies,
 		 * which deadlines are based on, is current on both sides of
 		 * the migration. Adding one here would only be redundant.
 		 */
-		if (task_queued(p))
-			rq = __migrate_task(rq, &rf, p, arg->dest_cpu);
-		else
+		if (task_queued(p)) {
+			int cpu = arg->dest_cpu;
+
+			if (!is_cpu_allowed(p, cpu))
+				cpu = migration_fallback_cpu(p);
+			rq = move_queued_task(rq, &rf, p, cpu);
+		} else
 			p->wake_cpu = arg->dest_cpu;
 	} else if (pending) {
 		/*
@@ -10619,8 +10647,9 @@ void force_compatible_cpus_allowed_ptr(struct task_struct *p)
 	alloc_cpumask_var(&new_mask, GFP_KERNEL);
 
 	/*
-	 * __migrate_task() can fail silently if the dest CPU is offlined
-	 * concurrently, so hold the hotplug lock across the move.
+	 * migration_cpu_stop() can silently choose a different CPU if the dest
+	 * CPU is offlined concurrently, so hold the hotplug lock across the
+	 * move.
 	 */
 	cpus_read_lock();
 	if (!cpumask_available(new_mask))
