@@ -2370,9 +2370,16 @@ static int valid_task_cpu(struct task_struct *p)
 	if (unlikely(!cpumask_weight(&valid_mask))) {
 		if ((p->flags & PF_KTHREAD) && num_online_cpus())
 			return cpumask_any(cpu_online_mask);
-		/* Defer console access while holding the task's PI lock. */
-		printk_deferred(KERN_WARNING "SCHED: No cpumask for %s/%d weight %d\n",
-				p->comm, p->pid, cpumask_weight(p->cpus_ptr));
+		/*
+		 * A task affine only to a CPU that is on its way down is normal
+		 * and bind_zero() is about to move it, so only report those with
+		 * no online CPU at all. Defer console access while holding the
+		 * task's PI lock.
+		 */
+		if (!cpumask_intersects(p->cpus_ptr, cpu_online_mask)) {
+			printk_deferred(KERN_WARNING "SCHED: No cpumask for %s/%d weight %d\n",
+					p->comm, p->pid, cpumask_weight(p->cpus_ptr));
+		}
 		return cpumask_any(p->cpus_ptr);
 	}
 	return cpumask_any(&valid_mask);
