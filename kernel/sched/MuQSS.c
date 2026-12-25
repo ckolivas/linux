@@ -3267,9 +3267,13 @@ void wake_up_new_task(struct task_struct *p)
 	rq_curr = rq->curr;
 
 	/*
-	 * Make sure we do not leak PI boosting priority to the child.
+	 * Make sure we do not leak PI boosting priority to the child. The
+	 * forking task may have been moved or preempted since sched_fork() put
+	 * the child on this runqueue, so rq_curr is not necessarily the parent:
+	 * taking its priority could make a child of a SCHED_NORMAL task run
+	 * with that of the stopper for good.
 	 */
-	p->prio = rq_curr->normal_prio;
+	p->prio = normal_prio(p);
 
 	trace_sched_wakeup_new(p);
 
