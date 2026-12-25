@@ -474,6 +474,15 @@ void kcpustat_dyntick_stop(u64 now)
 
 	if (!vtime_generic_enabled_this_cpu()) {
 		WARN_ON_ONCE(!kc->idle_dyntick);
+#ifdef CONFIG_SCHED_MUQSS
+		/*
+		 * MuQSS accounts time by the nanosecond rather than by whole
+		 * ticks, so the entire dyntick-idle period overlaps what its
+		 * idle task is about to account, see dyntick_idle_overlap().
+		 */
+		if (now > kc->idle_dyntick_entry)
+			kc->idle_tick_overlap += now - kc->idle_dyntick_entry;
+#endif
 		kcpustat_idle_stop(kc, now);
 		kc->idle_dyntick = false;
 		vtime_dyntick_stop();
@@ -487,6 +496,9 @@ void kcpustat_dyntick_start(u64 now)
 	if (!vtime_generic_enabled_this_cpu()) {
 		vtime_dyntick_start();
 		kc->idle_dyntick = true;
+#ifdef CONFIG_SCHED_MUQSS
+		kc->idle_dyntick_entry = now;
+#endif
 		kcpustat_idle_start(kc, now);
 	}
 }

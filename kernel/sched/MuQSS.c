@@ -4027,6 +4027,39 @@ static inline u64 steal_ticks(u64 steal)
 # define nsecs_to_cputime(__nsecs)	nsecs_to_jiffies(__nsecs)
 #endif
 
+#if defined(CONFIG_NO_HZ_COMMON) && !defined(CONFIG_HAVE_VIRT_CPU_ACCOUNTING_IDLE)
+/*
+ * While the tick is stopped, idle time is accounted straight into cpustat by
+ * kcpustat_dyntick_stop(). The same period is part of what the idle task is
+ * about to bank here, so return how much of @ns to leave out. Anything that
+ * does not fit is kept for the next time the idle task is accounted.
+ */
+static unsigned long dyntick_idle_overlap(unsigned long ns)
+{
+	struct kernel_cpustat *kc = kcpustat_this_cpu;
+	unsigned long overlap;
+
+	/* A tick during dyntick-idle has to leave out the period so far. */
+	if (kc->idle_dyntick) {
+		u64 now = ktime_get();
+
+		if (now > kc->idle_dyntick_entry) {
+			kc->idle_tick_overlap += now - kc->idle_dyntick_entry;
+			kc->idle_dyntick_entry = now;
+		}
+	}
+
+	overlap = min_t(u64, kc->idle_tick_overlap, ns);
+	kc->idle_tick_overlap -= overlap;
+	return overlap;
+}
+#else
+static inline unsigned long dyntick_idle_overlap(unsigned long ns)
+{
+	return 0;
+}
+#endif
+
 /*
  * On each tick, add the number of nanoseconds to the unbanked variables and
  * once one tick's worth has accumulated, account it allowing for accurate
@@ -4038,6 +4071,7 @@ static void pc_idle_time(struct rq *rq, struct task_struct *idle, unsigned long 
 	u64 *cpustat = kcpustat_this_cpu->cpustat;
 	unsigned long ticks;
 
+	ns -= dyntick_idle_overlap(ns);
 	if (atomic_read(&rq->nr_iowait) > 0) {
 		rq->iowait_ns += ns;
 		if (rq->iowait_ns >= JIFFY_NS) {

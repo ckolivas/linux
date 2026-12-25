@@ -39,6 +39,10 @@ struct kernel_cpustat {
 	bool		idle_elapse;
 	seqcount_t	idle_sleeptime_seq;
 	u64		idle_entrytime;
+#ifdef CONFIG_SCHED_MUQSS
+	u64		idle_dyntick_entry;
+	u64		idle_tick_overlap;
+#endif
 	u64		idle_stealtime[2];
 #endif
 	u64		cpustat[NR_STATS];
