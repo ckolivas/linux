@@ -8230,7 +8230,11 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 
 	if ((p->flags & PF_KTHREAD) || is_migration_disabled(p)) {
 		/*
-		 * Kernel threads are allowed on online && !active CPUs.
+		 * Kernel threads are allowed on online && !active CPUs. On the
+		 * way down is_cpu_allowed() refuses them unless
+		 * KTHREAD_IS_PER_CPU, and bind_zero() pushes off any that got
+		 * there at the last minute.
+		 *
 		 * migrate_disabled() tasks must not fail the dest pick
 		 * on SCA_MIGRATE_ENABLE or we skip set_cpus_allowed_common()
 		 * and never reset p->cpus_ptr.
@@ -8295,16 +8299,6 @@ static int __set_cpus_allowed_ptr(struct task_struct *p,
 	 */
 	if (!(flags & SCA_MIGRATE_ENABLE))
 		user_mask = set_user_cpus_ptr(p, new_mask, user_mask);
-
-	if (p->flags & PF_KTHREAD) {
-		/*
-		 * For kernel threads that do indeed end up on online &&
-		 * !active we want to ensure they are strict per-CPU threads.
-		 */
-		WARN_ON(cpumask_intersects(new_mask, cpu_online_mask) &&
-			!cpumask_intersects(new_mask, cpu_active_mask) &&
-			p->nr_cpus_allowed != 1);
-	}
 
 	ret = affine_move_task(rq, p, &rf, dest_cpu, flags);
 	kfree(user_mask);
