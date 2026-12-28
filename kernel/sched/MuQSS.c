@@ -710,6 +710,7 @@ static inline bool task_queued(struct task_struct *p)
 }
 
 static void enqueue_task(struct rq *rq, struct task_struct *p, int flags);
+static inline void hrexpiry_task_waiting(struct rq *rq);
 static inline void resched_if_idle(struct rq *rq);
 
 static inline bool deadline_before(u64 deadline, u64 time)
@@ -1140,6 +1141,7 @@ static void enqueue_task(struct rq *rq, struct task_struct *p, int flags)
 		cflags |= SCHED_CPUFREQ_IOWAIT;
 	inc_nr_running(rq);
 	update_load_avg(rq, cflags);
+	hrexpiry_task_waiting(rq);
 }
 
 /*
@@ -3085,6 +3087,13 @@ bool sched_smp_initialized __read_mostly;
  * and starves TIMER_SOFTIRQ (RCU "timer wakeup didn't happen").  Mirror
  * mainline: HARD + LAZY_REARM setup, needs_rearm 5us threshold, and defer
  * the actual start/cancel until hrexpiry_schedule_exit() after the pick.
+ *
+ * The timer is only armed while tasks are waiting for a CPU, as otherwise it
+ * would interrupt the running task only to give it another slice. When nothing
+ * is waiting, hrexpiry_time still records when the slice ends and
+ * hrexpiry_deferred is set, for hrexpiry_task_waiting() to arm the timer should
+ * a task be queued on this CPU. Tasks queued on other CPUs are noticed at the
+ * next tick, which reschedules a task that has used up its slice.
  */
 #ifdef CONFIG_HIGH_RES_TIMERS
 
@@ -3133,7 +3142,11 @@ static void __hrexpiry_start(void *arg)
 	unsigned long flags;
 
 	raw_spin_lock_irqsave(rq->lock, flags);
-	hrexpiry_cond_restart(rq);
+	/* The CPU may have been through __schedule() since the IPI was sent */
+	if (rq->hrexpiry_deferred) {
+		rq->hrexpiry_deferred = false;
+		hrexpiry_cond_restart(rq);
+	}
 	raw_spin_unlock_irqrestore(rq->lock, flags);
 }
 
@@ -3151,6 +3164,7 @@ static inline void hrexpiry_clear(struct rq *rq)
 		return;
 	}
 
+	rq->hrexpiry_deferred = false;
 	hrtimer_try_to_cancel(&rq->hrexpiry_timer);
 }
 
@@ -3178,6 +3192,20 @@ out:
 	return HRTIMER_NORESTART;
 }
 
+/* Program the timer for hrexpiry_time. Enter with rq locked. */
+static void hrexpiry_arm(struct rq *rq)
+{
+	if (rq == this_rq()) {
+		rq->hrexpiry_deferred = false;
+		hrtimer_start(&rq->hrexpiry_timer, rq->hrexpiry_time,
+			      HRTIMER_MODE_ABS_PINNED_HARD);
+	} else {
+		/* Cleared by __hrexpiry_start() */
+		rq->hrexpiry_deferred = true;
+		smp_call_function_single_async(cpu_of(rq), &rq->hrexpiry_csd);
+	}
+}
+
 /*
  * Called with irqs disabled under the rq lock (set_rq_task / fork path).
  * May target a remote rq — then arm via CSD like mainline hrtick_start.
@@ -3203,14 +3231,41 @@ static void hrexpiry_start(struct rq *rq, u64 delay)
 	}
 
 	rq->hrexpiry_time = ktime_add_ns(ktime_get(), delta);
-	if (!hrexpiry_needs_rearm(&rq->hrexpiry_timer, rq->hrexpiry_time))
+	if (!hrexpiry_needs_rearm(&rq->hrexpiry_timer, rq->hrexpiry_time)) {
+		rq->hrexpiry_deferred = false;
 		return;
+	}
+	hrexpiry_arm(rq);
+}
 
-	if (rq == this_rq())
-		hrtimer_start(&rq->hrexpiry_timer, rq->hrexpiry_time,
-			      HRTIMER_MODE_ABS_PINNED_HARD);
-	else
-		smp_call_function_single_async(cpu_of(rq), &rq->hrexpiry_csd);
+/*
+ * A task has been queued on rq. Arm the timer if it was left off, unless the
+ * CPU is about to go through __schedule() and decide for itself. The slice may
+ * have ended already, in which case the timer fires straight away.
+ */
+static inline void hrexpiry_task_waiting(struct rq *rq)
+{
+	if (!rq->hrexpiry_deferred || rq->hrexpiry_sched)
+		return;
+	if (test_tsk_need_resched(rq->curr))
+		return;
+	hrexpiry_arm(rq);
+}
+
+/* Is anything queued that this CPU might run when the current slice ends? */
+static inline bool hrexpiry_needed(struct rq *rq)
+{
+#ifdef CONFIG_SMP
+	int i;
+
+	for (i = 0; i < total_runqueues; i++) {
+		if (READ_ONCE(rq->sl_order[i]->entries))
+			return true;
+	}
+	return false;
+#else
+	return rq->sl->entries;
+#endif
 }
 
 static inline void hrexpiry_schedule_enter(struct rq *rq)
@@ -3222,10 +3277,15 @@ static inline void hrexpiry_schedule_enter(struct rq *rq)
 
 static inline void hrexpiry_schedule_exit(struct rq *rq)
 {
-	if (rq->hrexpiry_sched & HREXPIRE_SCHED_START) {
+	bool start = rq->hrexpiry_sched & HREXPIRE_SCHED_START;
+
+	if (start)
 		rq->hrexpiry_time = ktime_add_ns(ktime_get(), rq->hrexpiry_delay);
+	rq->hrexpiry_deferred = start && !hrexpiry_needed(rq);
+
+	if (start && !rq->hrexpiry_deferred) {
 		hrexpiry_cond_restart(rq);
-	} else if (rq->curr == rq->idle || rq->curr->policy == SCHED_FIFO) {
+	} else if (start || rq->curr == rq->idle || rq->curr->policy == SCHED_FIFO) {
 		/*
 		 * No slice timer needed.  Local CPU, IRQs off: the HARD
 		 * callback cannot be running, so cancel is safe.
@@ -3256,6 +3316,7 @@ static inline int hrexpiry_enabled(struct rq *rq)
 }
 static inline void hrexpiry_clear(struct rq *rq) { }
 static inline void hrexpiry_start(struct rq *rq, u64 delay) { }
+static inline void hrexpiry_task_waiting(struct rq *rq) { }
 static inline void hrexpiry_schedule_enter(struct rq *rq) { }
 static inline void hrexpiry_schedule_exit(struct rq *rq) { }
 static inline void init_rq_hrexpiry(struct rq *rq) { }
