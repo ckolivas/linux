@@ -227,7 +227,12 @@ static int cppc_fie_kworker_init(void)
 	struct kthread_worker *worker;
 	struct sched_attr attr = {
 		.size		= sizeof(struct sched_attr),
+#ifdef CONFIG_SCHED_MUQSS
+		/* MuQSS has no SCHED_DEADLINE */
+		.sched_policy	= SCHED_ISO,
+#else
 		.sched_policy	= SCHED_DEADLINE,
+#endif
 		.sched_nice	= 0,
 		.sched_priority	= 0,
 		/*
