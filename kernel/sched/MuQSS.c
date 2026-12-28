@@ -2017,6 +2017,24 @@ static inline bool needs_other_cpu(struct task_struct *p, int cpu)
 }
 
 /*
+ * Is queued task p about to be picked up by an idle CPU? A wakeup that finds an
+ * idle CPU queues the task there and sets NEED_RESCHED on the idle task, and
+ * the flag is cleared again once that CPU has been through __schedule(). Should
+ * it decline to run p, p is therefore available to everyone else from then on.
+ */
+static inline bool idle_cpu_pending(struct task_struct *p, struct rq *this_rq)
+{
+	struct rq *rq = task_rq(p);
+
+	if (rq == this_rq || !rq_idle(rq) || !test_tsk_need_resched(rq->idle))
+		return false;
+	/* We were asked to run p as no idle CPU was suitable */
+	if (p == this_rq->preempting)
+		return false;
+	return cpu_active(cpu_of(rq)) && smt_schedule(p, rq);
+}
+
+/*
  * Pin p->cpus_ptr to this CPU so EDT / select_best_cpu cannot steal a
  * preempted migrate_disable() task. Called under rq->lock on prev.
  */
@@ -4797,10 +4815,15 @@ static inline void check_deadline(struct task_struct *p, struct rq *rq)
  * In non-interactive mode it will only take a task if it's from the current
  * runqueue or a runqueue with more tasks than the current one with a better
  * key/deadline.
+ *
+ * If this CPU is busy, meaning the task it was running can carry on, tasks that
+ * an idle CPU is about to pick up are left for it. Taking one would only preempt
+ * our own task, leaving the idle CPU to pull that instead.
  */
 #ifdef CONFIG_SMP
 static inline struct task_struct
-*earliest_deadline_task(struct rq *rq, int cpu, struct task_struct *idle)
+*earliest_deadline_task(struct rq *rq, int cpu, struct task_struct *idle,
+			bool busy)
 {
 	struct rq *locked = NULL, *chosen = NULL;
 	struct task_struct *edt = idle;
@@ -4876,6 +4899,12 @@ static inline struct task_struct
 					continue;
 				break;
 			}
+
+			if (busy && idle_cpu_pending(p, rq)) {
+				if (sched_interactive || !i)
+					continue;
+				break;
+			}
 			/* Make sure affinity is ok */
 			if (i) {
 				/* From this point on p is the best so far */
@@ -4909,7 +4938,8 @@ static inline struct task_struct
 }
 #else /* CONFIG_SMP */
 static inline struct task_struct
-*earliest_deadline_task(struct rq *rq, int cpu, struct task_struct *idle)
+*earliest_deadline_task(struct rq *rq, int cpu, struct task_struct *idle,
+			bool busy)
 {
 	struct task_struct *edt;
 
@@ -5232,7 +5262,7 @@ static void __sched notrace __schedule(int sched_mode)
 		return_task(prev, rq, cpu, deactivate);
 	}
 
-	next = earliest_deadline_task(rq, cpu, idle);
+	next = earliest_deadline_task(rq, cpu, idle, prev != idle && !deactivate);
 	if (likely(next->prio != PRIO_LIMIT))
 		clear_cpuidle_map(cpu);
 	else {
