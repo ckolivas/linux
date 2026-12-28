@@ -150,7 +150,6 @@ config SHARERQ
 config MUQSS_IOTIME
 	bool "I/O aware CPU scheduling support"
 	depends on SCHED_MUQSS && BLOCK
-	default y
 	help
 	  Ordinarily the CPU scheduler can see how much CPU a task uses, but it
 	  is blind to how much block device time that task consumes. A task
@@ -193,7 +192,7 @@ config MUQSS_IOTIME
 
 	  When disabled this is compiled out entirely and costs nothing.
 
-	  If unsure, say Y.
+	  If unsure, say N.
 
 #
 # Mainline features MuQSS replaces or does not implement are gated with
