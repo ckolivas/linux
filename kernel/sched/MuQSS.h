@@ -335,6 +335,7 @@ struct rq {
 	 */
 	call_single_data_t hrexpiry_csd;
 	unsigned int hrexpiry_sched;
+	bool hrexpiry_deferred; /* Not armed as nothing was waiting */
 	s64 hrexpiry_delay;
 	ktime_t hrexpiry_time;
 #endif
