@@ -6269,10 +6269,13 @@ recheck:
 			return retval;
 	}
 
-	if (pi)
-		cpuset_lock();
-
 	/*
+	 * Mainline takes the cpuset mutex here for SCHED_DEADLINE only, which
+	 * MuQSS does not have. It must not be taken for anything else: kthread()
+	 * calls this just before parking a new thread, and the late wakeup that
+	 * blocking on a mutex can leave behind would start the thread before its
+	 * creator has bound it.
+	 *
 	 * Make sure no PI-waiters arrive (or leave) while we are
 	 * changing the priority of the task:
 	 *
@@ -6305,8 +6308,6 @@ recheck:
 	if (unlikely(oldpolicy != -1 && oldpolicy != p->policy)) {
 		policy = oldpolicy = -1;
 		task_rq_unlock(rq, p, &rf);
-		if (pi)
-			cpuset_unlock();
 		goto recheck;
 	}
 	p->sched_reset_on_fork = reset_on_fork;
@@ -6317,18 +6318,14 @@ recheck:
 	preempt_disable();
 	task_rq_unlock(rq, p, &rf);
 
-	if (pi) {
-		cpuset_unlock();
+	if (pi)
 		rt_mutex_adjust_pi(p);
-	}
 	preempt_enable();
 out:
 	return 0;
 
 unlock:
 	task_rq_unlock(rq, p, &rf);
-	if (pi)
-		cpuset_unlock();
 	return retval;
 }
 
