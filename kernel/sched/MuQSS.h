@@ -1035,6 +1035,15 @@ static inline unsigned long cpu_util_cfs(struct rq *rq)
 	return ret;
 }
 
+/*
+ * This is where schedutil gets the load of a CPU from. There is no runnable
+ * boost to apply since load_avg already counts the tasks that are queued.
+ */
+static inline unsigned long cpu_util_cfs_boost(int cpu)
+{
+	return cpu_util_cfs(cpu_rq(cpu));
+}
+
 static inline unsigned long cpu_util_rt(struct rq *rq)
 {
 	unsigned long ret = READ_ONCE(rq->rt_nr_running);
@@ -1198,15 +1207,10 @@ static inline void nohz_run_idle_balance(int cpu)
 {
 }
 
-/* No utilisation clamping, and no CFS utilisation to boost or clamp. */
+/* No utilisation clamping. */
 static inline bool uclamp_rq_is_capped(struct rq *rq)
 {
 	return false;
-}
-
-static inline unsigned long cpu_util_cfs_boost(int cpu)
-{
-	return 0;
 }
 
 #ifdef CONFIG_IRQ_TIME_ACCOUNTING
