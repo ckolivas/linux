@@ -767,6 +767,11 @@ static inline int rq_load(struct rq *rq)
  * 80/128 ~ 0.63. * 80 / 32768 / 128 == * 5 / 262144
  * Make sure a call to update_clocks has been made before calling this to get
  * an updated rq->niffies.
+ *
+ * Light loads intentionally read high: enqueue_task() raises nr_running before
+ * calling this, so the idle time leading up to a wakeup is counted as busy.
+ * MuQSS spreads tasks across CPUs so readily that a CPU under light load would
+ * otherwise rarely look busy enough for the governor to ramp it up.
  */
 static void update_load_avg(struct rq *rq, unsigned int flags)
 {
