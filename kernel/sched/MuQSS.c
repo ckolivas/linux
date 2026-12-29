@@ -140,7 +140,7 @@ EXPORT_TRACEPOINT_SYMBOL(sched_set_state_tp);
 
 static void print_scheduler_version(void)
 {
-	printk(KERN_INFO "MuQSS CPU scheduler v0.32 by Con Kolivas.\n");
+	printk(KERN_INFO "MuQSS CPU scheduler v0.33 by Con Kolivas.\n");
 }
 
 /*
